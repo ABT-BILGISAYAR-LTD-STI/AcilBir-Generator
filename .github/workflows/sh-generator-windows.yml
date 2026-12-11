@@ -175,7 +175,7 @@ jobs:
           fi
           python3 allow_custom_update.py \
             --rustdesk-root . \
-            --update-url "${{ env.downloadLink}}/api/version/latest" \
+            --update-url "${{ env.downloadLink}}/api/software/releases/latest" \
             --ed25519-public-key "${{ env.update_public_key }}"
 
       - name: Restore bridge files
