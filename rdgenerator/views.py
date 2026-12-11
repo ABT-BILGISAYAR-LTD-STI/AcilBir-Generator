@@ -387,7 +387,7 @@ def generate_custom_client(params, full_url):
         "privacylink_uuid": privacylink_uuid,
         "privacylink_file": privacylink_file,
         "appname": appname,
-        "genurl": _settings.GENURL or full_url,
+        "genurl": full_url,
         "themeColor": themeColor,
         "themeSurfaceLight": themeSurfaceLight,
         "themeSurfaceDark": themeSurfaceDark,
