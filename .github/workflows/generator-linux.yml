@@ -86,9 +86,9 @@ jobs:
           }
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: encrypted-secrets-zip
 
@@ -98,7 +98,7 @@ jobs:
           zip_password: ${{ secrets.ZIP_PASSWORD }}
 
       - name: Export GitHub Actions cache environment variables
-        uses: actions/github-script@v6
+        uses: actions/github-script@v9
         with:
           script: |
             core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
@@ -148,11 +148,33 @@ jobs:
           fi
 
       - name: Checkout source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: HalilUral14/AcilBir
           ref: ${{ steps.resolve_ref.outputs.git_ref }}
           submodules: recursive
+
+      # RustDesk 1.5.4+ compiles DRM capture into every Linux Flutter build
+      # and bundles libdrmtap in the stock package (build.py grew --no-drm and
+      # build_libdrmtap_so; the old opt-in --drm variant is gone). Older tags
+      # keep the stock feature list: they have no DRM to bundle.
+      - name: Detect DRM support
+        shell: bash
+        run: |
+          if grep -q -- "--no-drm" build.py && grep -q "build_libdrmtap_so" build.py; then
+            echo "DRM_IN_STOCK_BUILD=true" >> "$GITHUB_ENV"
+          else
+            echo "DRM_IN_STOCK_BUILD=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set custom app version
+        continue-on-error: true
+        if: ${{ inputs.app_version != '' }}
+        shell: bash
+        run: |
+          sed -i -e 's|^version = ".*"|version = "${{ inputs.app_version }}"|' ./Cargo.toml
+          sed -i '/name = "rustdesk"/ {n; s/version = ".*"/version = "${{ inputs.app_version }}"/}' ./Cargo.lock
+          grep '^version = ' ./Cargo.toml
 
       - name: Apply Linux branding and dynamic versioning
         shell: bash
@@ -206,7 +228,7 @@ jobs:
 
       - name: Restore vcpkg installed cache
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /opt/artifacts/vcpkg/installed
           key: vcpkg-linux-${{ env.VCPKG_COMMIT_ID }}-${{ matrix.job.vcpkg-triplet }}
@@ -243,7 +265,7 @@ jobs:
 
       - name: Save vcpkg installed cache
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         continue-on-error: true
         with:
           path: /opt/artifacts/vcpkg/installed
@@ -252,7 +274,7 @@ jobs:
       - name: icon stuff
         continue-on-error: true
         if: ${{ env.iconlink_url != 'false' }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@v4
         with:
           timeout_minutes: 5
           max_attempts: 3
@@ -263,6 +285,16 @@ jobs:
             mv ./res/icon.png ./res/icon.png.bak
             mv ./res/tray-icon.ico ./res/tray-icon.ico.bak
             wget -O ./res/icon.png ${{ env.iconlink_url }}/get_png?filename=${{ env.iconlink_file }}"&"uuid=${{ env.iconlink_uuid }}
+            # flutter_launcher_icons 0.13.1 (package:image 4.x) throws a
+            # RangeError while decoding indexed-colour PNGs (issue #615), which
+            # simple logos often are. Normalise to 8-bit RGBA before any
+            # launcher icon is generated from it.
+            convert ./res/icon.png -background none -alpha on PNG32:./res/icon.rgba.png
+            mv ./res/icon.rgba.png ./res/icon.png
+            # flutter_launcher_icons also generates the macOS set from the stock
+            # res/mac-icon.png, which is an indexed PNG too.
+            convert ./res/mac-icon.png -background none -alpha on PNG32:./res/mac-icon.rgba.png
+            mv ./res/mac-icon.rgba.png ./res/mac-icon.png
             mv ./res/32x32.png ./res/32x32.png.bak
             mv ./res/64x64.png ./res/64x64.png.bak
             mv ./res/128x128.png ./res/128x128.png.bak
@@ -274,11 +306,6 @@ jobs:
             convert ./res/icon.png -resize 64x64 ./res/64x64.png
             convert ./res/icon.png -resize 128x128 ./res/128x128.png
             convert ./res/128x128.png -resize 200% ./res/128x128@2x.png
-            cp ./src/ui.rs ./src/ui.rs.bak
-            b64=$(base64 < ./res/icon.png)
-            sed -i -e 's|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|$(echo "$b64")|' ./src/ui.rs
-            b64=""
-
 
           
       - name: set server, serverPort, key, and apiserver
@@ -331,7 +358,7 @@ jobs:
           grep -nE "RENDEZVOUS_PORT|RELAY_PORT|WS_" ./libs/hbb_common/src/config.rs
 
       - name: allow custom.txt
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@v4
         with:
           timeout_minutes: 5
           max_attempts: 3
@@ -368,6 +395,31 @@ jobs:
               --key "$CLEAN_KEY" \
               --api-server "$CLEAN_API_SERVER" \
               --variant "${{ env.variant }}"
+
+            if [ -f "$GITHUB_WORKSPACE/.github/patches/forcePresetPassword.py" ]; then
+              cp "$GITHUB_WORKSPACE/.github/patches/forcePresetPassword.py" forcePresetPassword.py
+            else
+              wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/forcePresetPassword.py
+            fi
+            python3 forcePresetPassword.py
+
+            if [ -f "$GITHUB_WORKSPACE/.github/patches/removeSetupServerTip.diff" ]; then
+              cp "$GITHUB_WORKSPACE/.github/patches/removeSetupServerTip.diff" removeSetupServerTip.diff
+            else
+              wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff
+            fi
+            git apply removeSetupServerTip.diff || true
+            echo -n '${{ env.custom }}' > ./custom_.txt
+
+      - name: apply theme colors
+        shell: bash
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/.github/patches/themeColors.py" ]; then
+            cp "$GITHUB_WORKSPACE/.github/patches/themeColors.py" themeColors.py
+          else
+            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/themeColors.py
+          fi
+          python3 themeColors.py
       - name: change url to custom
         if: env.urlLink != 'https://rustdesk.com'
         continue-on-error: true
@@ -410,44 +462,74 @@ jobs:
         if: ${{ env.delayFix == 'true' }}
         shell: bash
         run: |
-          # Precise fix: only extend the direct-connection condition with the
-          # key check, instead of globally replacing !key.is_empty() with
-          # false (which would also disable TCP encryption and UDP logic).
-          sed -i -e 's#if is_local || peer_nat_type == NatType::SYMMETRIC {#if is_local || peer_nat_type == NatType::SYMMETRIC || !key.is_empty() {#' ./src/client.rs
+          # Skip the optional secure_tcp handshake to the rendezvous server.
+          # The open-source rustdesk-server never sends KeyExchange, so when an
+          # access_token is set (third-party API login) the client waits for
+          # READ_TIMEOUT and fails with:
+          # "Failed to secure tcp: deadline has elapsed: Please try later(0)".
+          # Matches DVForge's delay fix. Safe on 1.4.x-1.5.x/master: the only
+          # !key.is_empty() occurrences in client.rs are the two secure_tcp gates.
+          sed -i -e 's|!key.is_empty()|false|' ./src/client.rs
           grep -n "key.is_empty()" ./src/client.rs || true
 
       - name: use X for offline display instead of orange circle
         if: env.xOffline == 'true'
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@v4
         with:
           timeout_minutes: 5
           max_attempts: 3
           retry_wait_seconds: 15
           shell: bash
           command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.diff
-            git apply xoffline.diff
+            if [ -f "$GITHUB_WORKSPACE/.github/patches/xoffline.py" ]; then
+              cp "$GITHUB_WORKSPACE/.github/patches/xoffline.py" xoffline.py
+            else
+              wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.py
+            fi
+            python3 xoffline.py
 
       - name: hide-cm
         if: env.hidecm == 'true'
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@v4
         with:
           timeout_minutes: 5
           max_attempts: 3
           retry_wait_seconds: 15
           shell: bash
           command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/hidecm.diff
+            if [ -f "$GITHUB_WORKSPACE/.github/patches/hidecm.diff" ]; then
+              cp "$GITHUB_WORKSPACE/.github/patches/hidecm.diff" hidecm.diff
+            else
+              wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/hidecm.diff
+            fi
             git apply hidecm.diff
         
       # Custom client update UI is already built natively into HalilUral14/AcilBir desktop_home_page.dart
 
       - name: Restore bridge files
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
-        uses: actions/download-artifact@master
+        uses: actions/download-artifact@v8
         with:
           name: bridge-artifact
           path: ./
+
+      # The ubuntu18.04 packaging container's meson is too old to build
+      # libdrmtap, so build it here from the pin in build.py and hand the .so to
+      # the container via DRMTAP_PREBUILT_DIR, as upstream flutter-build.yml does.
+      - name: Build libdrmtap
+        if: env.DRM_IN_STOCK_BUILD == 'true'
+        run: |
+          sudo apt-get install -y meson ninja-build pkg-config \
+            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
+          python3 - <<'PY'
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location("b", "build.py")
+          b = importlib.util.module_from_spec(spec)
+          sys.argv = ["build.py"]
+          spec.loader.exec_module(b)
+          print(f"::notice::built {b.build_libdrmtap_so()}")
+          PY
+        shell: bash
 
       - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8
         name: Build rustdesk
@@ -526,6 +608,22 @@ jobs:
             # start build
             pushd /workspace
             export VCPKG_ROOT=/opt/artifacts/vcpkg
+            if [[ "${{ env.DRM_IN_STOCK_BUILD }}" == "true" ]]; then
+              # 1.5.4+ builds DRM capture into the stock package. Ask build.py
+              # for the feature list so the cargo line and the packaging step
+              # that bundles libdrmtap cannot drift apart.
+              FEATURES=$(python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --print-features)
+              export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
+              for want in drm drm-wake; do
+                case ",$FEATURES," in
+                  *",$want,"*) ;;
+                  *) echo "::error::build.py returned no '$want' feature: $FEATURES"; exit 1 ;;
+                esac
+              done
+            else
+              FEATURES="hwcodec,flutter,unix-file-copy-paste"
+            fi
+            echo "cargo features: $FEATURES"
             if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
               export JOBS="--jobs 3"
             else
@@ -538,7 +636,7 @@ jobs:
             sed -ie 's|\({home}/{p}/{app_name0}2\?.toml\)|\\"\1\\"|g' src/platform/linux.rs
             sed -ie 's|\(/root/{p}/\)|\\"\1\\"|g' src/platform/linux.rs
 
-            cargo build --lib $JOBS --features hwcodec,flutter,unix-file-copy-paste --release
+            cargo build --lib $JOBS --features "$FEATURES" --release
             rm -rf target/release/deps target/release/build
             rm -rf ~/.cargo
 
@@ -604,6 +702,14 @@ jobs:
               echo -n "${{ env.custom }}" > ./flutter/tmpdeb/usr/share/rustdesk/custom_.txt
               echo -n "${{ env.custom }}" > ./custom_.txt
             fi
+            # With a custom app name the launcher and bundle live in
+            # /usr/share/<appname>/, not /usr/share/rustdesk/. RustDesk reads
+            # custom_.txt from the executable's directory, so stage a copy
+            # there as well or every custom setting is ignored.
+            if [ "${{ env.appname }}" != "rustdesk" ]; then
+              mkdir -p "flutter/tmpdeb/usr/share/${{ env.appname }}"
+              cp ./custom_.txt "flutter/tmpdeb/usr/share/${{ env.appname }}/custom_.txt"
+            fi
             if [[ "${{ env.logolink_url }}" != "false" ]]; then
               wget -O ./flutter/assets/logo.png ${{ env.logolink_url }}/get_png?filename=${{ env.logolink_file }}"&"uuid=${{ env.logolink_uuid }}
               cp ./flutter/assets/logo.png ./flutter/assets/logo_dark.png
@@ -661,6 +767,10 @@ jobs:
                   sed -ie '/\${\?HBB}\?/!{/\(^Name:\|\/usr\|\/etc\|systemctl\)/s|rustdesk|${{ env.appname }}|g}' "$file"
                   sed -ie '/\${\?HBB}\?/{/^install/s|\(\/usr\/.*\/\)rustdesk|\1${{ env.appname }}|g}' "$file"
                   sed -ie '/\${\?HBB}\?/{/^mkdir/s|rustdesk|${{ env.appname }}|g}' "$file"
+                  # libdrmtap is dlopen-ed from the absolute /usr/lib/rustdesk
+                  # path compiled into librustdesk.so, so that directory must
+                  # stay unrenamed even on a white-labelled package.
+                  sed -ie "s|/usr/lib/${{ env.appname }}|/usr/lib/rustdesk|g" "$file"
                   for extension in ".desktop" "-link.desktop" ".service"; do
                     sed -ie "/^%files$/i\mv %{buildroot}/usr/share/${{ env.appname }}/files/rustdesk$extension %{buildroot}/usr/share/${{ env.appname }}/files/${{ env.appname }}$extension" "$file"
                     sed -ie "/^%files$/i\sed -ie 's|RustDesk|${{ env.appname }}|g' %{buildroot}/usr/share/${{ env.appname }}/files/${{ env.appname }}$extension" "$file"
@@ -671,7 +781,23 @@ jobs:
             fi
 
             python3 ./build.py --flutter --skip-cargo
+            # Fail loudly if the custom config is not next to the executable.
+            # RustDesk only reads custom_.txt from current_exe().parent(), and a
+            # missing file silently disables every baked setting.
+            if [ "${{ env.appname }}" = "rustdesk" ]; then
+              expected_dir="usr/share/rustdesk"
+            else
+              expected_dir="usr/share/${{ env.appname }}"
+            fi
             for name in *.deb; do
+              dpkg-deb -c "$name" | grep -q "$expected_dir/custom_.txt" || {
+                echo "::error::$name does not contain $expected_dir/custom_.txt"
+                exit 1
+              }
+              dpkg-deb -c "$name" | grep -q "$expected_dir/${{ env.appname }}" || {
+                echo "::error::$name does not contain $expected_dir/${{ env.appname }}"
+                exit 1
+              }
               mv "$name" /workspace/output/"${{ env.filename }}-${{ matrix.job.arch }}.deb"
             done
 
@@ -680,8 +806,12 @@ jobs:
             # baked password/permissions land in every format.
             BUNDLE=flutter/build/linux/x64/release/bundle
             [ "${{ matrix.job.arch }}" = "aarch64" ] && BUNDLE=flutter/build/linux/arm64/release/bundle
-            cp ./custom_.txt "$BUNDLE/custom_.txt" || echo "WARN: could not copy custom_.txt into bundle"
-            ls -l "$BUNDLE/custom_.txt" || echo "WARN: custom_.txt missing from bundle ($BUNDLE)"
+            cp ./custom_.txt "$BUNDLE/custom_.txt"
+            test -f "$BUNDLE/custom_.txt" || {
+              echo "::error::custom_.txt missing from bundle ($BUNDLE); RPM/Arch clients would ignore every custom setting"
+              exit 1
+            }
+            ls -l "$BUNDLE/custom_.txt"
 
             # rpm package
             echo -e "start packaging fedora package"
@@ -711,6 +841,41 @@ jobs:
                 mv "$name" /workspace/output/"${{ env.filename }}-suse-${{ matrix.job.arch }}.rpm"
             done
 
+            # The specs install libdrmtap only when DRMTAP_PREBUILT_DIR (or the
+            # pinned checkout) has it, so verify both rpms carry it.
+            if [[ "${{ env.DRM_IN_STOCK_BUILD }}" == "true" ]]; then
+              for name in /workspace/output/*.rpm; do
+                if ! rpm -qlp "$name" | grep -qx /usr/lib/rustdesk/libdrmtap.so.0; then
+                  echo "::error::$name has no /usr/lib/rustdesk/libdrmtap.so.0"
+                  exit 1
+                fi
+              done
+            fi
+
+      # build.py can exit 0 on some inner failures, so check the artifact rather
+      # than the status: the deb must carry libdrmtap and a binary that dlopens it.
+      - name: Check the deb carries libdrmtap
+        if: env.DRM_IN_STOCK_BUILD == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="output/${{ env.filename }}-${{ matrix.job.arch }}.deb"
+          contents="$(dpkg-deb -c "$deb")"
+          if [[ ! "$contents" =~ usr/lib/rustdesk/libdrmtap\.so\.0\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::$deb has no versioned libdrmtap.so.0.x.y"
+            exit 1
+          fi
+          if [[ "$contents" != *"usr/lib/rustdesk/libdrmtap.so.0 ->"* ]]; then
+            echo "::error::$deb has no libdrmtap.so.0 soname symlink"
+            exit 1
+          fi
+          rm -rf /tmp/deb && dpkg-deb -R "$deb" /tmp/deb
+          lib="$(find /tmp/deb -type f -name librustdesk.so -print -quit)"
+          if [ -z "$lib" ] || ! grep -qF /usr/lib/rustdesk/libdrmtap.so.0 "$lib"; then
+            echo "::error::$deb was not built with the drm feature"
+            exit 1
+          fi
+
       # only x86_64 for arch since we can not find newest arm64 docker image to build
       # old arch image does not make sense for arch since it is "arch" which always update to date
       # and failed to makepkg arm64 on x86_64
@@ -721,6 +886,14 @@ jobs:
           sed -i "s/x86_64/${{ matrix.job.arch }}/g" res/PKGBUILD
           if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
             sed -i "s/x86_64/aarch64/g" ./res/PKGBUILD
+          fi
+          if [ "${{ env.appname }}" != "rustdesk" ]; then
+            # PKGBUILD installs the bundle under /usr/share/rustdesk and links
+            # /usr/bin/rustdesk; build.py renamed the executable to the custom
+            # app name, so move the install dir and both sides of the symlink.
+            sed -i "s|/usr/share/rustdesk/rustdesk|/usr/share/${{ env.appname }}/${{ env.appname }}|g" res/PKGBUILD
+            sed -i "s|/usr/share/rustdesk|/usr/share/${{ env.appname }}|g" res/PKGBUILD res/pacman_install
+            sed -i "s|usr/bin/rustdesk|usr/bin/${{ env.appname }}|g" res/PKGBUILD
           fi
 
       - name: Build archlinux package
@@ -739,7 +912,7 @@ jobs:
           cp ./res/rustdesk-${{ env.VERSION }}-0-x86_64.pkg.tar.zst ./output/${{ env.filename }}-${{ matrix.job.arch }}.pkg.tar.zst
 
       - name: Upload deb
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: env.UPLOAD_ARTIFACT == 'true'
         with:
           name: ${{ env.filename }}-${{ matrix.job.arch }}.deb
@@ -752,7 +925,7 @@ jobs:
         run: |
           TAG_NAME="v${{ env.VERSION }}"
           if [ -z "${{ env.VERSION }}" ] || [ "${{ env.VERSION }}" = "master" ] || [ "${{ env.VERSION }}" = "nightly" ]; then
-            TAG_NAME="v1.5.0-${{ env.uuid }}"
+            TAG_NAME="v1.5.5-${{ env.uuid }}"
           fi
 
           TITLE="AcilBir ${{ env.VERSION }}"
@@ -787,9 +960,9 @@ jobs:
           - { target: aarch64-unknown-linux-gnu, arch: aarch64 }
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: encrypted-secrets-zip
 
@@ -800,7 +973,7 @@ jobs:
 
       - name: Checkout source code
         if: ${{ env.VERSION != 'master' && env.VERSION != 'nightly' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: HalilUral14/AcilBir
           ref: master
@@ -808,7 +981,7 @@ jobs:
 
       - name: Checkout source code
         if: ${{ env.VERSION == 'master' || env.VERSION == 'nightly' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: HalilUral14/AcilBir
           ref: master
@@ -851,7 +1024,7 @@ jobs:
       - name: icon stuff
         continue-on-error: true
         if: ${{ env.iconlink_url != 'false' }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@v4
         with:
           timeout_minutes: 5
           max_attempts: 3
@@ -873,10 +1046,6 @@ jobs:
             convert ./res/icon.png -resize 64x64 ./res/64x64.png
             convert ./res/icon.png -resize 128x128 ./res/128x128.png
             convert ./res/128x128.png -resize 200% ./res/128x128@2x.png
-            cp ./src/ui.rs ./src/ui.rs.bak
-            b64=$(base64 < ./res/icon.png)
-            sed -i -e 's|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1r/+f2N9t3//r02/6+D5b0w4Xf4p4PZ1f5f/Ww3y+4c1D7D/r5eD//p/+/y7v0j7k1+Z///1v+b///y3//z/T2/9d//5v+v///+3+P5d5w7v/v0775d7b5P+w7y0N/0/w5N9b2/97v2j/xH+yP60P+b35T86b//x681944p3m5z+8f1r+P9d1+n5r+b//1b2+6D4Z///2n/7/+f+f8a6H5P0P//9Z/i6Z///n////3////5f5b4u06y9v5a38s5P9a4b373j/x/j5n/s7w7eP5X+/f0+b4O09/wz+/f9v/7b2z9/zL5n1/n66g/274a2x32v/a55v5P33////7779y04d7e/e7P7W/e/w3s5b1O3//2559Xv///32l7vP3X4/jP+2m9b7r/3X7a44f/m1v8f/dffr5/39s25n3X+/x3u5b+T////57d59H5/+s6z/////r2///p3y///e//z79x075+d9/26////v7n6ff3//+n4//////9f4f//v/+9///b7f1/f1/z7/g1f///x/t0/u772+f4e3//9///6+13b0O/f95/v/d9z9+e377/q+////53r+n///d///e/+ffv/+r/v/063f35x/97w7/////++75////6t///e///1////5/v///w37+f1/s/0/1///+r0Pz/ff//3/u57//////1v///9f06z///0/////f///+////+////4/9///1////f//////x+2+z7+233/b/n4f/+//////r70+b377//////9////r0f0//////n6/////+/w+b/9///////9f9v/////z+H//////t/t////u/789z/4f/////g7//////9f////b0/r+w/n//////5vv///r5+/v////9///v9/v+/++t/++//////////////////s3f/+/////////////////b9//+/////////////////f9//+/////////////////59//+/////////////////39//+/////////////////39//+/////////////////b9//+/////////////////z39+/7//////4/n/+n/+////++///////////////////+////3//////9///////7+9////v73+9v//////x/b3/6+z3u5b+e/56d5tH/1v+2v1v///////4///////////////////v///////9///////t/////+////e///27y/3y3X//////b0Pz0N/e/+ndb//x/b0u533///////57+1vb7///0//s+///////4/f7t/+//v//+3/+r/////j/+///////8b29L1t9P9p/8r7v6/8t/s/89//////6e5/u8v/////s169vb//////55tT/02f//////9n////////t56f5v//////////3n55+///////t/7///////////z9n///n////////v//////////4=|$b64|' ./src/ui.rs
-            b64=""
 
             cat <<EOF > ./res/scalable.svg
             <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="$(identify -format "%w" "./res/icon.png")" height="$(identify -format "%h" "./res/icon.png")">
@@ -895,6 +1064,22 @@ jobs:
           sudo pip3 install git+https://github.com/rustdesk-org/appimage-builder.git
           pushd appimage
           sudo appimage-builder --skip-tests --recipe ./AppImageBuilder-${{ matrix.job.arch }}.yml || true
+          # recipe output is <name>-<version>-<arch>.AppImage, where <version> is the
+          # version stamped in AppImageBuilder-<arch>.yml -- NOT the workflow's VERSION
+          # input. They coincide for a tagged build, which is why globbing on VERSION
+          # worked there, but a master build passes VERSION=master while the recipe
+          # still carries a release number, so the glob matched nothing:
+          #   mv: cannot stat './*-master-x86_64.AppImage': No such file or directory
+          # Match on the arch suffix instead, and exclude the destination name so this
+          # can never try to move a file onto itself.
+          dest="${{ env.filename }}-${{ matrix.job.arch }}.AppImage"
+          src=$(find . -maxdepth 1 -name "*-${{ matrix.job.arch }}.AppImage" ! -name "$dest" | head -1)
+          if [ -n "$src" ]; then
+            sudo mv "$src" "./$dest"
+          else
+            echo "::warning::no *-${{ matrix.job.arch }}.AppImage produced by appimage-builder"; ls -l
+          fi
+          popd
 
   build-flatpak:
     name: Build flatpak ${{ matrix.job.target }}${{ matrix.job.suffix }}
@@ -921,9 +1106,9 @@ jobs:
             }
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: encrypted-secrets-zip
 
@@ -934,7 +1119,7 @@ jobs:
 
       - name: Checkout source code
         if: ${{ env.VERSION != 'master' && env.VERSION != 'nightly' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: HalilUral14/AcilBir
           ref: master
@@ -942,7 +1127,7 @@ jobs:
 
       - name: Checkout source code
         if: ${{ env.VERSION == 'master' || env.VERSION == 'nightly' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: HalilUral14/AcilBir
           ref: master
@@ -1003,6 +1188,45 @@ jobs:
             apt-get install -y git flatpak flatpak-builder
           run: |
             # Keep flatpak IDs valid for custom app names
+            # Flatpak app IDs are reverse-DNS without spaces, and the two seds
+            # below would re-match an inserted name containing "RustDesk"
+            # (e.g. MyRustDesk -> MyMyRustDesk), so rewrite via placeholders
+            # and keep a space-free ID for the manifest and the bundle.
+            BUNDLE_ID="com.rustdesk.RustDesk"
+            if [ "${{ env.appname }}" != "rustdesk" ] && [ "${{ env.appname }}" != "RustDesk" ]; then
+              # Same as the AppImage job: the manifest's source path is rewritten to
+              # <appname>.deb by the seds below, so the file must carry that name, and
+              # the deb is moved aside first because `flatpak/*` globs it too.
+              mv flatpak/rustdesk.deb /tmp/flatpak-payload.deb
+              sed -ie "s|rustdesk|@@RDGEN_FLAT_0@@|g" flatpak/*
+              sed -ie "s|RustDesk|@@RDGEN_FLAT_1@@|g" flatpak/*
+              sed -ie "s|@@RDGEN_FLAT_0@@|${{ env.appname }}|g" flatpak/*
+              sed -ie "s|@@RDGEN_FLAT_1@@|${{ env.appname }}|g" flatpak/*
+              mv /tmp/flatpak-payload.deb "flatpak/${{ env.appname }}.deb"
+              # The manifest's other source is the metainfo file. Those same seds rewrote
+              # the REFERENCE to it without renaming the file on disk, so only the name
+              # is left to fix; its contents are already rewritten.
+              # Flatpak app IDs are reverse-DNS names: every dot-separated
+              # segment may only use [A-Za-z0-9_] and must not start with a
+              # digit, and only the final segment may contain '-'. appname is a
+              # free-form display name (for example "My-Company"), so derive the
+              # ID from a sanitised copy instead of letting flatpak-builder
+              # reject "com.My-Company.My-Company" with "Only last name segment
+              # can contain -". Anything that still sanitises to nothing (all
+              # digits/symbols) falls back to "app".
+              FLAT="$(printf '%s' "${{ env.appname }}" | tr -d ' ' | sed -E 's/[^A-Za-z0-9_-]+/_/g; s/^[^A-Za-z]+//; s/-+$//')"
+              if [ -z "$FLAT" ]; then
+                FLAT="app"
+              fi
+              FLAT_VENDOR="${FLAT//-/_}"
+              BUNDLE_ID="com.${FLAT_VENDOR}.${FLAT}"
+              sed -ie "s|\"id\": \"com[^\"]*\"|\"id\": \"${BUNDLE_ID}\"|" flatpak/rustdesk.json
+              sed -ie "s|\"path\": \"com[^\"]*\.metainfo\.xml\"|\"path\": \"${BUNDLE_ID}.metainfo.xml\"|" flatpak/rustdesk.json
+              sed -ie "s|<id>com[^<]*</id>|<id>${BUNDLE_ID}</id>|" flatpak/*.metainfo.xml
+              mv flatpak/com.rustdesk.RustDesk.metainfo.xml \
+                 "flatpak/${BUNDLE_ID}.metainfo.xml"
+            fi
+            # disable git safe.directory
             git config --global --add safe.directory "*"
             pushd /workspace
             flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -1012,7 +1236,7 @@ jobs:
 
       - name: send file to rdgen server
         if: ${{ (env.generator == 'true' || env.rdgen == 'true') }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@v4
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -1023,7 +1247,7 @@ jobs:
 
       - name: send file to api server
         if: ${{ (env.generator == 'false' || env.rdgen == 'false') }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@v4
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -1039,7 +1263,7 @@ jobs:
     if: always()
     steps:
       - name: Delete secrets artifact
-        uses: geekyeggo/delete-artifact@v5
+        uses: geekyeggo/delete-artifact@v6
         with:
           name: encrypted-secrets-zip
 

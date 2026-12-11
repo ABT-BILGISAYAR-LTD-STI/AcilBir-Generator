@@ -49,7 +49,7 @@ jobs:
           fi
 
       - name: Checkout source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: HalilUral14/AcilBir
           ref: ${{ steps.resolve_ref.outputs.git_ref }}
@@ -72,16 +72,16 @@ jobs:
           prefix-key: bridge-${{ matrix.job.os }}
 
       - name: Cache cargo git
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/git
           key: bridge-cargo-git-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             bridge-cargo-git-
 
-      - name: Cache bridge tools
-        id: cache-bridge-tools
-        uses: actions/cache@v4
+      - name: Cache Bridge
+        id: cache-bridge
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/bin/cargo-expand
@@ -96,21 +96,26 @@ jobs:
           cache: true
 
       - name: Install flutter rust bridge deps
-        if: steps.cache-bridge-tools.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          # Fast pre-built binary installation with cargo-binstall
-          if ! command -v cargo-binstall &> /dev/null; then
-            curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash || true
-          fi
-          
-          if command -v cargo-binstall &> /dev/null; then
-            cargo-binstall --no-confirm cargo-expand@${{ env.CARGO_EXPAND_VERSION }} || cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
-            cargo-binstall --no-confirm flutter_rust_bridge_codegen@${{ env.FLUTTER_RUST_BRIDGE_VERSION }} || cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
-          else
-            cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
-            cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
-          fi
+        if: steps.cache-bridge.outputs.cache-hit != 'true'
+        uses: nick-fields/retry@v4
+        with:
+          timeout_minutes: 10
+          max_attempts: 3
+          retry_wait_seconds: 15
+          shell: bash
+          command: |
+            # Fast pre-built binary installation with cargo-binstall
+            if ! command -v cargo-binstall &> /dev/null; then
+              curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash || true
+            fi
+
+            if command -v cargo-binstall &> /dev/null; then
+              cargo-binstall --no-confirm cargo-expand@${{ env.CARGO_EXPAND_VERSION }} || cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+              cargo-binstall --no-confirm flutter_rust_bridge_codegen@${{ env.FLUTTER_RUST_BRIDGE_VERSION }} || cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
+            else
+              cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+              cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
+            fi
 
       - name: Prepare Flutter packages
         shell: bash
@@ -118,7 +123,7 @@ jobs:
           pushd flutter && sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' pubspec.yaml && flutter pub get && popd
 
       - name: Run flutter rust bridge
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@v4
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -129,7 +134,7 @@ jobs:
             cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
 
       - name: Upload Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bridge-artifact
           path: |

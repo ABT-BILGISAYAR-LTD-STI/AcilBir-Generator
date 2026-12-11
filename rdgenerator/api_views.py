@@ -4,19 +4,20 @@ import os
 import re
 from django.http import JsonResponse
 from django.conf import settings as _settings
-from .views import generate_custom_client, _get_run_status, _UUID_RE
+from .forms import HEX_COLOR_RE
+from .views import generate_custom_client, get_full_url, _get_run_status, _UUID_RE
+from .versions import is_supported_version, latest_release_version
 
 
 # Field validation constraints (mirrored from GenerateForm)
 PLATFORM_CHOICES = ['windows', 'windows-x86', 'linux', 'android', 'macos']
-VERSION_CHOICES = ['master', 'nightly', '1.5.1', '1.5.0', '1.4.15', '1.4.10-1', '1.4.10', '1.4.9', '1.4.8', '1.4.7', '1.4.6', '1.4.5', '1.4.4', '1.4.3', '1.4.2', '1.4.1', '1.4.0']
 DIRECTION_CHOICES = ['incoming', 'outgoing', 'both']
 INSTALLATION_CHOICES = ['installationY', 'installationN']
 SETTINGS_CHOICES = ['settingsY', 'settingsN']
 THEME_CHOICES = ['light', 'dark', 'system']
 THEME_DORO_CHOICES = ['default', 'override']
 PASS_APPROVE_MODE_CHOICES = ['password', 'click', 'password-click']
-PERMISSIONS_DORO_CHOICES = ['default', 'override']
+VERIFICATION_METHOD_CHOICES = ['use-temporary-password', 'use-permanent-password', 'use-both-passwords']
 PERMISSIONS_TYPE_CHOICES = ['custom', 'full', 'view']
 
 # Boolean fields
@@ -26,6 +27,7 @@ BOOL_FIELDS = [
     'enableKeyboard', 'enableClipboard', 'enableFileTransfer', 'enableAudio',
     'enableTCP', 'enableRemoteRestart', 'enableRecording', 'enableBlockingInput',
     'enableRemoteModi', 'removeWallpaper', 'enablePrinter', 'enableCamera', 'enableTerminal',
+    'allowDrmCapture',
 ]
 
 # Optional string fields (no validation needed, just accept as-is)
@@ -36,6 +38,7 @@ OPTIONAL_STR_FIELDS = [
     'iconbase64', 'logobase64', 'privacybase64', 'variant',
     'update_public_key',
     'app_version',
+    'themeColor', 'themeSurfaceLight', 'themeSurfaceDark', 'themeMeColor',
 ]
 
 
@@ -60,14 +63,16 @@ def validate_generate_params(data):
     # Choice fields
     choice_validations = {
         'platform': (PLATFORM_CHOICES, 'windows'),
-        'version': (VERSION_CHOICES, '1.5.0'),
         'direction': (DIRECTION_CHOICES, 'both'),
         'installation': (INSTALLATION_CHOICES, 'installationY'),
         'settings': (SETTINGS_CHOICES, 'settingsY'),
         'theme': (THEME_CHOICES, 'system'),
         'themeDorO': (THEME_DORO_CHOICES, 'default'),
         'passApproveMode': (PASS_APPROVE_MODE_CHOICES, 'password-click'),
-        'permissionsDorO': (PERMISSIONS_DORO_CHOICES, 'default'),
+        'verificationMethod': (VERIFICATION_METHOD_CHOICES, 'use-both-passwords'),
+        # permissionsDorO is no longer used: permissions are always written to
+        # override-settings so they apply to existing installations.  The old
+        # field is still accepted in incoming JSON and simply ignored.
         'permissionsType': (PERMISSIONS_TYPE_CHOICES, 'custom'),
     }
     for field, (choices, default) in choice_validations.items():
@@ -76,6 +81,17 @@ def validate_generate_params(data):
             errors[field] = f'Invalid choice. Must be one of: {choices}'
         else:
             cleaned[field] = value
+
+    # Versions come from the official RustDesk releases.  Accept master or any
+    # release tag of 1.5.0 or newer; default to the newest stable release.
+    version = data.get('version') or latest_release_version()
+    if not is_supported_version(version):
+        errors['version'] = (
+            "Invalid version. Use 'master' or an official RustDesk release "
+            "tag of 1.5.0 or newer."
+        )
+    else:
+        cleaned['version'] = version
 
     # Boolean fields (support native bool and string representations from web forms/JSON like 'on', 'true', '1')
     for field in BOOL_FIELDS:
@@ -99,6 +115,20 @@ def validate_generate_params(data):
                 'Contains characters unsupported in build scripts '
                 '(& \\ | \' " $ `, newlines).'
             )
+
+    # Theme colors flow into Dart 0xAARRGGBB literals in the workflow patch.
+    # Accept #RRGGBB/RRGGBB and store the canonical form; blank = stock.
+    for field in ('themeColor', 'themeSurfaceLight', 'themeSurfaceDark', 'themeMeColor'):
+        value = cleaned.get(field, '')
+        if not value:
+            continue
+        if not isinstance(value, str) or not HEX_COLOR_RE.match(value.strip()):
+            errors[field] = (
+                'Must be a 6-digit hex color such as #0071FF, or blank for the '
+                'stock RustDesk color.'
+            )
+        else:
+            cleaned[field] = '#' + value.strip().lstrip('#').upper()
 
     # File fields are not used in API mode (base64 fields are used instead)
     cleaned['iconfile'] = None
@@ -184,7 +214,7 @@ def api_generate(request):
             data['platform'] = override_platform
 
     # Optional version override, mirroring the optional platform override.
-    # Any value must be one of VERSION_CHOICES.
+    # Any value must be master or a release tag of 1.5.0 or newer.
     VERSION_OVERRIDE_KEYS = (
         'version', 'set_version', 'setVersion', 'version_override',
         'override_version', 'versionOverride', 'overrideVersion',
@@ -198,7 +228,7 @@ def api_generate(request):
             break
     if override_version is None:
         for key, value in request.GET.items():
-            if isinstance(value, str) and value in VERSION_CHOICES:
+            if is_supported_version(value):
                 override_version = value
                 break
     if override_version is None and isinstance(data, dict):
@@ -211,7 +241,7 @@ def api_generate(request):
         for key, value in data.items():
             if key == 'version':
                 continue
-            if not isinstance(value, str) or value not in VERSION_CHOICES:
+            if not is_supported_version(value):
                 continue
             key_l = str(key).lower()
             if not ('version' in key_l or 'ver' in key_l or 'set' in key_l
@@ -221,11 +251,14 @@ def api_generate(request):
             break
 
     if override_version is not None:
-        if override_version not in VERSION_CHOICES:
+        if not is_supported_version(override_version):
             return JsonResponse({
                 "success": False,
                 "error": "Validation errors",
-                "details": {"version": f"Invalid choice. Must be one of: {VERSION_CHOICES}"}
+                "details": {"version": (
+                    "Invalid version. Use 'master' or an official RustDesk "
+                    "release tag of 1.5.0 or newer."
+                )}
             }, status=400)
         if isinstance(data, dict):
             data = dict(data)
@@ -240,7 +273,7 @@ def api_generate(request):
         }, status=400)
 
     # Build full_url the same way as generator_view
-    full_url = f"{_settings.PROTOCOL}://{request.get_host()}" if _settings.GENURL else f"{_settings.PROTOCOL}://{request.get_host()}"
+    full_url = get_full_url(request)
 
     result = generate_custom_client(cleaned, full_url)
 
@@ -524,7 +557,7 @@ def api_profile_build(request, profile_id):
     params = {
         'sh_secret_field': _settings.SH_SECRET,
         'platform': overrides.get('platform', 'windows'),
-        'version': overrides.get('version', '1.4.10-1'),
+        'version': overrides.get('version') or latest_release_version(),
         'variant': profile.variant or 'client',
         'exename': profile.exename or 'AcilBir',
         'appname': profile.appname or 'AcilBir',
@@ -549,7 +582,7 @@ def api_profile_build(request, profile_id):
     if errors:
         return JsonResponse({"code": 1, "success": False, "error": "Validation errors", "details": errors}, status=400)
 
-    full_url = f"{_settings.PROTOCOL}://{request.get_host()}" if _settings.GENURL else f"{_settings.PROTOCOL}://{request.get_host()}"
+    full_url = get_full_url(request)
 
     result = generate_custom_client(cleaned, full_url)
 
