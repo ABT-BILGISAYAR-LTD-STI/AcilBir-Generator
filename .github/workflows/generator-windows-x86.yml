@@ -781,7 +781,7 @@ jobs:
           mv ./SignOutput/rustdesk.exe "./SignOutput/${{ env.filename }}-x86.exe" || echo "rustdesk"
 
       - name: Upload Actions Artifact Backup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: build-output-${{ env.uuid }}
