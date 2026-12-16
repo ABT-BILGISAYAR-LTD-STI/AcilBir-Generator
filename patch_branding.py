@@ -3,11 +3,8 @@ import os
 import re
 import sys
 import glob
-import shutil
 import argparse
 import datetime
-
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def sanitize_identifier(name):
     # alphanumeric only, lowercase
@@ -361,67 +358,6 @@ def main():
     replace_exact("flutter/lib/desktop/pages/desktop_setting_page.dart", "https://rustdesk.com", url_link)
     replace_exact("flutter/lib/mobile/pages/settings_page.dart", "https://rustdesk.com", url_link)
     replace_exact("flutter/lib/desktop/pages/install_page.dart", "https://rustdesk.com", url_link)
-
-    # -------------------------------------------------------------
-    # 8. CUSTOM SSO PROVIDER LOGOS (Herofis, PenCAD, GlassCAD, ABT)
-    # -------------------------------------------------------------
-    sso_logo_names = ["herofis.svg", "pencad.svg", "glasscad.svg", "abt.svg"]
-    candidate_asset_dirs = [
-        os.path.join(SCRIPT_DIR, "assets"),
-        os.path.join(SCRIPT_DIR, ".github", "patches", "assets"),
-        os.path.join(os.environ.get("GITHUB_WORKSPACE", "."), ".github", "patches", "assets"),
-    ]
-    source_assets_dir = next((d for d in candidate_asset_dirs if os.path.isdir(d)), None)
-    flutter_assets_dir = os.path.join("flutter", "assets")
-
-    if source_assets_dir and os.path.isdir("flutter"):
-        os.makedirs(flutter_assets_dir, exist_ok=True)
-        for logo_name in sso_logo_names:
-            src_logo = os.path.join(source_assets_dir, logo_name)
-            if os.path.isfile(src_logo):
-                shutil.copy2(src_logo, os.path.join(flutter_assets_dir, logo_name))
-                print(f"[patch_branding] Copied SSO logo asset: {logo_name}")
-    else:
-        print("[patch_branding] Note: Flutter directory or SSO logo assets not found; skipping asset copy.")
-
-    # Inject native icon asset mappings in RustDesk Flutter login widgets when standard provider switch is present
-    sso_dart_candidates = [
-        "flutter/lib/common/widgets/login.dart",
-        "flutter/lib/common.dart",
-    ]
-    custom_cases = (
-        '      case "herofis":\n'
-        '        return "assets/herofis.svg";\n'
-        '      case "pencad":\n'
-        '        return "assets/pencad.svg";\n'
-        '      case "glasscad":\n'
-        '        return "assets/glasscad.svg";\n'
-        '      case "abt":\n'
-        '      case "abtyonetim":\n'
-        '      case "abt yönetim":\n'
-        '        return "assets/abt.svg";\n'
-    )
-    injected_icon_mapping = False
-    for dart_file in sso_dart_candidates:
-        if not os.path.isfile(dart_file):
-            continue
-        try:
-            with open(dart_file, "r", encoding="utf-8", errors="ignore") as df:
-                dart_content = df.read()
-            if 'assets/herofis.svg' in dart_content:
-                injected_icon_mapping = True
-                continue
-            m = re.search(r'([ \t]*case\s+[\'"]github[\'"]\s*:\s*\n\s*return\s+[\'"]assets/github\.svg[\'"]\s*;)', dart_content)
-            if m:
-                new_dart = dart_content[:m.end()] + "\n" + custom_cases + dart_content[m.end():]
-                with open(dart_file, "w", encoding="utf-8") as df:
-                    df.write(new_dart)
-                print(f"[patch_branding] Injected custom SSO icon mapping in {dart_file}")
-                injected_icon_mapping = True
-        except Exception as e:
-            print(f"[patch_branding] Warning inspecting {dart_file}: {e}")
-    if not injected_icon_mapping:
-        print("[patch_branding] Custom SSO icon mapping pattern not matched in Dart files (skipping safely).")
 
     print("[patch_branding] ======================================")
     print("[patch_branding] Universal Branding Patch Completed Successfully!")
