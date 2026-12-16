@@ -1012,7 +1012,7 @@ jobs:
             --ed25519-public-key "${{ env.update_public_key }}"
 
       - name: Download Binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ env.filename }}-${{ matrix.job.arch }}.deb
           path: .
@@ -1158,7 +1158,7 @@ jobs:
             --ed25519-public-key "${{ env.update_public_key }}"
 
       - name: Download Binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ env.filename }}-${{ matrix.job.arch }}.deb
           path: .
